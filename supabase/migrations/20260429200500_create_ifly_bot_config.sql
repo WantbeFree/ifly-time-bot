@@ -12,4 +12,4 @@ for each row execute function public.ifly_set_updated_at();
 
 alter table public.ifly_bot_config enable row level security;
 
-comment on table public.ifly_bot_config is 'Server-only iFLY bot configuration read by Supabase Edge Function with service role.';
+comment on table public.ifly_bot_config is 'Server-only iFLY bot configuration used by backend RLS secret checks.';

@@ -1,5 +1,0 @@
-python-telegram-bot[job-queue]==20.6
-sqlalchemy==2.0.23
-psycopg2-binary==2.9.9
-pydantic-settings==2.1.0
-python-dotenv==1.0.0

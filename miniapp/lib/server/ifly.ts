@@ -2297,30 +2297,6 @@ export async function handleTelegramUpdate(update: any) {
 
   await ensureChat(message.chat, threadId);
 
-  if (text.startsWith("/cancel") && message.from) {
-    await cancelPendingForUser(
-      {
-        user: message.from,
-        context: {
-          token: "",
-          chat_id: chatId,
-          thread_id: threadId,
-          title: message.chat.title ?? null,
-          expires_at: new Date().toISOString()
-        }
-      },
-      false
-    );
-    await sendMessage(chatId, threadId, `${displayName(message.from)}: запрос отменен.`);
-    await refreshSticky(chatId, threadId);
-    return;
-  }
-
-  if (text.startsWith("/match")) {
-    await refreshSticky(chatId, threadId);
-    return;
-  }
-
   await refreshSticky(chatId, threadId);
 }
 

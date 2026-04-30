@@ -144,8 +144,6 @@ If a different participant tries to create another group for the same latest spl
 | Command | Context | Action |
 | --- | --- | --- |
 | `/start` | private chat | Allows the bot to send private group links later |
-| `/cancel` | main group | Cancels the user's pending request |
-| `/match` | main group | Refreshes the sticky split message |
 | `/fake N` | main group | Creates fake pending test requests; `/fake 0` clears fake requests |
 | `/add CODE` | discussion group | Manually attaches a group to a collected split |
 
@@ -177,8 +175,6 @@ flowchart LR
 │   ├── public/                 # Mini App icon and instruction images
 │   └── vercel.json             # Region and cron configuration
 ├── supabase/migrations/        # Postgres schema migrations
-├── supabase/functions/         # Legacy Edge Function experiment
-├── src/                        # Legacy Python/Docker bot recovered from original image
 ├── assets/                     # Source images and repo branding
 └── README.md
 ```
@@ -312,7 +308,7 @@ Expected response:
 | Bot was added to a discussion group but does not create a link | Make the bot an admin with invite/manage permissions |
 | Telegram redirects to private bot chat during admin assignment | This is Telegram behavior; return to the group after confirming rights |
 | Another user tries to create a second discussion group | The bot should return the already claimed group link |
-| Sticky message is not at the bottom | Send any message in the main group or run `/match` |
+| Sticky message is not at the bottom | Send any message in the main group |
 | Need test participants | Run `/fake 3` in the main group; `/fake 0` clears them |
 
 ## ❓ FAQ
@@ -339,14 +335,10 @@ Only inside the discussion group for the collected split. The main work group on
 
 ## 🧭 Repository standards
 
-- Keep production code in `miniapp/`.
+- Keep all production app and bot logic in `miniapp/`.
 - Put database changes in `supabase/migrations/`.
 - Keep secrets and deployment-specific IDs outside public docs.
 - Escape user-facing Telegram HTML.
 - Treat Telegram updates as retryable and duplicate-prone.
 - Do not rebind discussion groups after a split already has `discussion_link`.
 - Run `npm run build` before deploying production changes.
-
-## 🕰️ Legacy
-
-`src/`, `Dockerfile`, `docker-compose.yml`, and root `.env.example` are legacy Python/Docker recovery artifacts from the original bot. The production product no longer depends on Docker or a developer laptop process.

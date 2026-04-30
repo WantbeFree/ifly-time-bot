@@ -23,4 +23,4 @@ Supabase guardrails:
 
 Runtime guardrails:
 - Required runtime values live in Vercel env (`SUPABASE_URL`, `SUPABASE_ANON_KEY`, `IFLY_APP_SECRET`, `TELEGRAM_BOT_TOKEN`, `WEBHOOK_SECRET`, `CRON_SECRET`).
-- Local root `.env` is legacy Python/Docker config. Do not use it as Mini App production source.
+- Local root `.env` is ignored local state. Do not use it as Mini App production source.
