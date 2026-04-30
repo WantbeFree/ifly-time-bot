@@ -12,6 +12,8 @@ class Settings(BaseSettings):
     
     # Webhook specific
     WEBHOOK_URL: Optional[str] = None
+    WEBHOOK_PATH: str = "telegram/webhook"
+    WEBHOOK_SECRET: Optional[str] = None
     PORT: int = 8443
     
     LOG_LEVEL: str = "INFO"

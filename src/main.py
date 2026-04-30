@@ -51,13 +51,18 @@ def main():
         if not settings.WEBHOOK_URL:
             logger.error("WEBHOOK_URL is not set but CONNECTION_MODE is 'webhook'. Cannot start bot.")
             raise ValueError("WEBHOOK_URL must be set when using webhook mode")
+        if not settings.WEBHOOK_SECRET:
+            logger.error("WEBHOOK_SECRET is not set but CONNECTION_MODE is 'webhook'. Cannot start bot.")
+            raise ValueError("WEBHOOK_SECRET must be set when using webhook mode")
         logger.info(f"Starting Webhook on port {settings.PORT}...")
         try:
+            webhook_path = settings.WEBHOOK_PATH.strip("/")
             application.run_webhook(
                 listen="0.0.0.0",
                 port=settings.PORT,
-                url_path=settings.TELEGRAM_TOKEN,
-                webhook_url=f"{settings.WEBHOOK_URL}/{settings.TELEGRAM_TOKEN}"
+                url_path=webhook_path,
+                webhook_url=f"{settings.WEBHOOK_URL.rstrip('/')}/{webhook_path}",
+                secret_token=settings.WEBHOOK_SECRET
             )
         except Exception as e:
             logger.error(f"Failed to start webhook: {e}")

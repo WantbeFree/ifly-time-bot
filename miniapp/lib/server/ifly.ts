@@ -189,7 +189,7 @@ export function getConfig(): AppConfig {
     allowedGroupId: Number(requiredEnv("ALLOWED_GROUP_ID")),
     webappBaseUrl,
     miniappShortName: process.env.MINIAPP_SHORT_NAME ?? "",
-    webhookSecret: process.env.WEBHOOK_SECRET ?? "",
+    webhookSecret: requiredEnv("WEBHOOK_SECRET"),
     timezone: process.env.APP_TIMEZONE ?? "Europe/Minsk"
   };
 
@@ -2325,5 +2325,10 @@ export async function handleTelegramUpdate(update: any) {
 }
 
 export function responseError(error: unknown, status = 400): Response {
+  if (status >= 500) {
+    console.error(error);
+    return Response.json({ detail: "Internal server error" }, { status });
+  }
+
   return Response.json({ detail: jsonError(error) }, { status });
 }

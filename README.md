@@ -261,7 +261,7 @@ Runtime configuration lives in Vercel environment variables. Local `.env` files 
 | `TELEGRAM_BOT_TOKEN` | yes | Telegram Bot API token |
 | `ALLOWED_GROUP_ID` | yes | Main Telegram group id |
 | `WEBAPP_BASE_URL` | local | Public Mini App base URL; Vercel can infer it in production |
-| `WEBHOOK_SECRET` | recommended | Telegram webhook secret token |
+| `WEBHOOK_SECRET` | yes | Telegram webhook secret token |
 | `CRON_SECRET` | yes | Bearer token for cron route |
 | `BOT_USERNAME` | optional | Defaults to `raspiliflybot` |
 | `MINIAPP_SHORT_NAME` | optional | Telegram Mini App short name |
@@ -297,7 +297,7 @@ Expected response:
 - No bot tokens or database secrets are stored in the repository.
 - Telegram Mini App requests verify `initData.hash`.
 - Telegram `auth_date` older than 24 hours is rejected.
-- Telegram webhook requests can be protected with `WEBHOOK_SECRET`.
+- Telegram webhook requests require `WEBHOOK_SECRET`.
 - Cron requests require `CRON_SECRET`.
 - Supabase tables use RLS and a backend secret check.
 - iFLY account data is shown only in the discussion group for the collected split.

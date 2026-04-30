@@ -1,4 +1,4 @@
-project_id = "tiirclemghipqxrehrxe"
+project_id = "ifly-time-bot"
 
 [functions.ifly-time-bot]
 verify_jwt = false
