@@ -12,3 +12,4 @@ node_modules/
 .env.local
 supabase/.temp/
 .playwright-cli/
+AGENTS.local.md

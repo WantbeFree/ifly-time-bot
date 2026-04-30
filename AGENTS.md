@@ -7,18 +7,20 @@ Flutter-Prayer: after any change run debug iPhone simulator build. Debug: bump b
 ## iFLY Supabase/Vercel
 
 Production app:
-- Vercel project: `dans-projects-88262a42/miniapp`
-- Production alias: `https://miniapp-lemon-beta.vercel.app`
-- Telegram webhook: `https://miniapp-lemon-beta.vercel.app/api/telegram/webhook`
+- Public production alias: `https://miniapp-lemon-beta.vercel.app`
+- Production code lives in `miniapp/`.
+- Runtime source of truth lives in Vercel env.
 
-Supabase migration note:
-- Old Supabase MCP project ref: `kbhsjquuppigidgpadlc`
-- Migrated/current Codex MCP project ref: `tiirclemghipqxrehrxe`
-- Current MCP URL in Codex settings must be: `https://mcp.supabase.com/mcp?project_ref=tiirclemghipqxrehrxe`
-- Do not apply iFLY migrations to the old `kbhsjquuppigidgpadlc` project.
-- Before any iFLY DB write, verify target DB has `public.ifly_chats`, `public.ifly_requests`, `public.ifly_launch_contexts`. If MCP lists only unrelated tables, stop and fix target before applying SQL.
+Private operator data:
+- Exact Vercel project IDs, Telegram webhook URLs, Supabase project refs, MCP URLs, and secrets must stay out of the public repo.
+- Keep local-only operator details in `AGENTS.local.md`; it is ignored by git.
 
-Runtime source of truth:
-- Production runtime config lives in Vercel env (`SUPABASE_URL`, `SUPABASE_ANON_KEY`, `IFLY_APP_SECRET`, `TELEGRAM_BOT_TOKEN`, `WEBHOOK_SECRET`).
+Supabase guardrails:
+- Do not apply iFLY migrations until the target DB is verified.
+- Before any iFLY DB write, verify target DB has `public.ifly_chats`, `public.ifly_requests`, `public.ifly_launch_contexts`.
+- If MCP lists only unrelated tables, stop and fix target before applying SQL.
+- DB schema changes go in `supabase/migrations/`.
+
+Runtime guardrails:
+- Required runtime values live in Vercel env (`SUPABASE_URL`, `SUPABASE_ANON_KEY`, `IFLY_APP_SECRET`, `TELEGRAM_BOT_TOKEN`, `WEBHOOK_SECRET`, `CRON_SECRET`).
 - Local root `.env` is legacy Python/Docker config. Do not use it as Mini App production source.
-- DB schema changes go in `supabase/migrations/` and must be applied to the verified migrated Supabase project only.
