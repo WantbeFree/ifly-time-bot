@@ -1,0 +1,4 @@
+project_id = "tiirclemghipqxrehrxe"
+
+[functions.ifly-time-bot]
+verify_jwt = false

@@ -4,6 +4,7 @@ from telegram.error import TelegramError, NetworkError, TimedOut, RetryAfter
 from telegram.ext import ConversationHandler, CommandHandler, CallbackQueryHandler, Application, MessageHandler, filters, ContextTypes
 from datetime import time
 from .config import settings
+from .helpers import thread_kwargs
 from .handlers.buy import start_buy, date_selected, hours_selected, custom_date_handler, confirm_replace, SELECT_DATE, SELECT_HOURS, CONFIRM_REPLACE, custom_hours_handler, cancel_setup
 # from .handlers.status import status_command
 from .handlers.cancel import cancel_command
@@ -79,7 +80,7 @@ async def start_command(update, context):
         "Используйте /cancel чтобы удалить ваш запрос.\n\n"
         "Подсказка: если планируете покупать время, например, через месяц, вы можете создать запрос заранее и указать дату!"
     )
-    await context.bot.send_message(chat_id=settings.ALLOWED_GROUP_ID, message_thread_id=settings.THREAD_ID, text=text, disable_notification=True, parse_mode='Markdown')
+    await context.bot.send_message(chat_id=settings.ALLOWED_GROUP_ID, text=text, disable_notification=True, parse_mode='Markdown', **thread_kwargs())
 
 def setup_jobs(application: Application):
     job_queue = application.job_queue

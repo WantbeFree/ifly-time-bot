@@ -7,7 +7,7 @@ class Settings(BaseSettings):
     ALLOWED_GROUP_ID: int
     DATABASE_URL: str
     CONNECTION_MODE: str = "polling"  # "polling" or "webhook"
-    THREAD_ID: int = 1
+    THREAD_ID: Optional[int] = None
     TIMEZONE: str = "Europe/Minsk"
     
     # Webhook specific

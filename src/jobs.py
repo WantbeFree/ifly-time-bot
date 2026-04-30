@@ -6,7 +6,7 @@ from .database import SessionLocal, Request
 from .matching import check_and_process_matches
 from .config import settings
 from .messages import Messages
-from .helpers import get_user_display_name, invalidate_request_cache, is_user_in_chat
+from .helpers import get_user_display_name, invalidate_request_cache, is_user_in_chat, thread_kwargs
 from .handlers.sticky import refresh_sticky_list
 
 logger = logging.getLogger(__name__)
@@ -57,9 +57,9 @@ async def check_matches_and_notify(context: ContextTypes.DEFAULT_TYPE) -> bool:
             try:
                 await context.bot.send_message(
                     chat_id=settings.ALLOWED_GROUP_ID,
-                    message_thread_id=settings.THREAD_ID,
                     text=Messages.MSG_GROUP_FOUND.format(users_text=users_text),
-                    parse_mode='Markdown'
+                    parse_mode='Markdown',
+                    **thread_kwargs()
                 )
                 logger.info("Match notification sent successfully")
             except Exception as e:
@@ -116,10 +116,10 @@ async def manual_matching_command(update: 'Update', context: ContextTypes.DEFAUL
     
     try:
         await run_daily_matching_job(context)
-        await context.bot.send_message(chat_id=settings.ALLOWED_GROUP_ID, message_thread_id=settings.THREAD_ID, text="Matching job completed.", disable_notification=True)
+        await context.bot.send_message(chat_id=settings.ALLOWED_GROUP_ID, text="Matching job completed.", disable_notification=True, **thread_kwargs())
     except Exception as e:
         logger.error(f"Error in manual matching command: {e}", exc_info=True)
         try:
-            await context.bot.send_message(chat_id=settings.ALLOWED_GROUP_ID, message_thread_id=settings.THREAD_ID, text="Error during matching job. Check logs for details.", disable_notification=True)
+            await context.bot.send_message(chat_id=settings.ALLOWED_GROUP_ID, text="Error during matching job. Check logs for details.", disable_notification=True, **thread_kwargs())
         except Exception as send_error:
             logger.error(f"Failed to send error message to group: {send_error}")

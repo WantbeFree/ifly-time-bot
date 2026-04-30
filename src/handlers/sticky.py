@@ -1,7 +1,7 @@
 from telegram import Update
 from telegram.ext import ContextTypes
 from telegram.error import BadRequest
-from ..helpers import list_requests, check_group
+from ..helpers import list_requests, check_group, thread_kwargs
 from ..messages import Messages
 from ..config import settings
 from ..database import get_bot_state, set_bot_state
@@ -77,10 +77,10 @@ async def refresh_sticky_list(update: Update, context: ContextTypes.DEFAULT_TYPE
         try:
             sent_msg = await context.bot.send_message(
                 chat_id=settings.ALLOWED_GROUP_ID,
-                message_thread_id=settings.THREAD_ID,
                 text=text, 
                 parse_mode='Markdown', 
-                disable_notification=True
+                disable_notification=True,
+                **thread_kwargs()
             )
             # Store the new message ID and content in database
             set_bot_state(STICKY_MESSAGE_ID_KEY, str(sent_msg.message_id))

@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 from ..database import Request, SessionLocal
 from ..jobs import check_matches_and_notify
 from ..config import settings
-from ..helpers import check_group, parse_user_date, format_hours, invalidate_request_cache, get_user_display_name, delete_command_message
+from ..helpers import check_group, parse_user_date, format_hours, invalidate_request_cache, get_user_display_name, delete_command_message, thread_kwargs
 from ..messages import Messages
 from .sticky import refresh_sticky_list
 
@@ -71,11 +71,11 @@ async def send_step_message(update: Update, context: ContextTypes.DEFAULT_TYPE, 
     try:
         sent_message = await context.bot.send_message(
             chat_id=settings.ALLOWED_GROUP_ID,
-            message_thread_id=settings.THREAD_ID,
             text=full_text,
             reply_markup=reply_markup,
             parse_mode='Markdown',
-            disable_notification=True
+            disable_notification=True,
+            **thread_kwargs()
         )
         context.user_data['bot_message_id'] = sent_message.message_id
     except Exception as e:

@@ -23,13 +23,25 @@ async def check_group(update: Update):
     if update.message is None:
         logger.warning(f"check_group called with no message in update")
         return False
-    if update.message.chat.id != settings.ALLOWED_GROUP_ID or update.message.message_thread_id != settings.THREAD_ID:
+    if update.message.chat.id != settings.ALLOWED_GROUP_ID:
         logger.warning(
             f"Unauthorized access attempt: user_id={update.effective_user.id if update.effective_user else 'unknown'}, "
             f"chat_id={update.message.chat.id}, thread_id={update.message.message_thread_id}"
         )
         return False
+    if settings.THREAD_ID is not None and update.message.message_thread_id != settings.THREAD_ID:
+        logger.warning(
+            f"Unauthorized thread access attempt: user_id={update.effective_user.id if update.effective_user else 'unknown'}, "
+            f"chat_id={update.message.chat.id}, thread_id={update.message.message_thread_id}"
+        )
+        return False
     return True
+
+def thread_kwargs() -> dict:
+    """Return Telegram thread args only when a topic/thread is configured."""
+    if settings.THREAD_ID is None:
+        return {}
+    return {"message_thread_id": settings.THREAD_ID}
 
 def parse_user_date(text: str) -> date:
     today = datetime.now(settings.tz).date()

@@ -1,0 +1,14 @@
+.env
+.venv/
+__pycache__/
+*.py[cod]
+*.db
+.bot.pid
+bot.log
+.pycache/
+node_modules/
+.next/
+.vercel/
+.env.local
+supabase/.temp/
+.playwright-cli/
