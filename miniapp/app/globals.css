@@ -506,6 +506,45 @@ h1 {
   box-shadow: none;
 }
 
+.expiry-presets {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.expiry-presets button {
+  min-height: 36px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.expiry-presets button.selected {
+  border-color: transparent;
+  background: var(--text);
+  color: var(--bg);
+}
+
+.expiry-presets button:disabled {
+  opacity: 0.48;
+}
+
+.expiry-date-field {
+  margin-top: 2px;
+}
+
+.expiry-empty {
+  display: flex;
+  align-items: center;
+  border-style: dashed;
+  color: var(--muted);
+  font: inherit;
+  text-align: left;
+}
+
 .receipt,
 .summary-list {
   display: grid;

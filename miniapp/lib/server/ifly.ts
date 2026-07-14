@@ -26,6 +26,8 @@ type TelegramMessage = {
   caption_entities?: TelegramMessageEntity[];
   sticker?: TelegramSticker;
   write_access_allowed?: Record<string, unknown>;
+  delete_chat_photo?: boolean;
+  message_auto_delete_timer_changed?: Record<string, unknown>;
   new_chat_members?: TelegramUser[];
   migrate_to_chat_id?: number;
   migrate_from_chat_id?: number;
@@ -45,6 +47,7 @@ type TelegramChatMember = {
   can_invite_users?: boolean;
   can_delete_messages?: boolean;
   can_change_info?: boolean;
+  is_member?: boolean;
 };
 
 type ChatState = {
@@ -139,6 +142,7 @@ type AppConfig = {
   botToken: string;
   botUsername: string;
   allowedGroupId: number;
+  mainThreadId: number;
   webappBaseUrl: string;
   miniappShortName: string;
   webhookSecret: string;
@@ -147,6 +151,10 @@ type AppConfig = {
 
 let cachedConfig: AppConfig | null = null;
 let cachedDb: SupabaseClient | null = null;
+const memberAccessCache = new Map<string, { allowed: boolean; expiresAt: number }>();
+const DEFAULT_ALLOWED_GROUP_ID = -1001576700618;
+const DEFAULT_MAIN_THREAD_ID = 3;
+const MEMBER_ACCESS_CACHE_MS = 5 * 60 * 1000;
 const BASE_HOUR_PRICE = 1050;
 const HELMET_HOUR_PRICE = 50;
 const STANDARD_HOUR_PRICE = 1200;
@@ -171,6 +179,15 @@ function requiredEnv(name: string): string {
   return value;
 }
 
+function numberConfig(name: string, fallback: number): number {
+  const raw = process.env[name]?.trim();
+  const value = Number(raw ? raw : fallback);
+  if (!Number.isFinite(value)) {
+    throw new Error(`Invalid env ${name}`);
+  }
+  return value;
+}
+
 export function getConfig(): AppConfig {
   if (cachedConfig) {
     return cachedConfig;
@@ -186,7 +203,8 @@ export function getConfig(): AppConfig {
     appSecret: requiredEnv("IFLY_APP_SECRET"),
     botToken: requiredEnv("TELEGRAM_BOT_TOKEN"),
     botUsername: process.env.BOT_USERNAME ?? "raspiliflybot",
-    allowedGroupId: Number(requiredEnv("ALLOWED_GROUP_ID")),
+    allowedGroupId: numberConfig("ALLOWED_GROUP_ID", DEFAULT_ALLOWED_GROUP_ID),
+    mainThreadId: numberConfig("THREAD_ID", DEFAULT_MAIN_THREAD_ID),
     webappBaseUrl,
     miniappShortName: process.env.MINIAPP_SHORT_NAME ?? "",
     webhookSecret: requiredEnv("WEBHOOK_SECRET"),
@@ -583,18 +601,22 @@ export async function authenticateMiniapp(request: Request): Promise<MiniappAuth
   }
 
   if (!context) {
+    // Sticky-button tokens expire after 7 days; fall back to the configured
+    // main chat so stale buttons keep working. Membership is still enforced
+    // by ensureMiniappAccess below.
     const config = getConfig();
-    await ensureChat({ id: config.allowedGroupId, title: "Распил iFLY", type: "supergroup" }, null);
+    await ensureChat({ id: config.allowedGroupId, title: "Распил iFLY", type: "supergroup" }, config.mainThreadId);
     context = {
       token: "",
       chat_id: config.allowedGroupId,
-      thread_id: null,
+      thread_id: config.mainThreadId,
       title: "Распил iFLY",
       expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString()
     };
   }
 
   context = await canonicalizeLaunchContext(context);
+  await ensureMiniappAccess(user, context);
   return { user, context };
 }
 
@@ -729,7 +751,7 @@ async function canonicalizeLaunchContext(context: LaunchContext): Promise<Launch
   return chatId === context.chat_id ? context : { ...context, chat_id: chatId };
 }
 
-async function isMainChat(chatId: number): Promise<boolean> {
+async function isConfiguredMainChat(chatId: number): Promise<boolean> {
   const config = getConfig();
   if (chatId === config.allowedGroupId) {
     return true;
@@ -737,6 +759,55 @@ async function isMainChat(chatId: number): Promise<boolean> {
 
   const state = await getChatState(chatId, null).catch(() => null);
   return chatMetaFromState(state).main_chat === true;
+}
+
+async function isMainChat(chatId: number, threadId: number | null): Promise<boolean> {
+  return (await isConfiguredMainChat(chatId)) && threadId === getConfig().mainThreadId;
+}
+
+async function shouldIgnoreConfiguredMainChatThread(chatId: number, threadId: number | null): Promise<boolean> {
+  return (await isConfiguredMainChat(chatId)) && threadId !== getConfig().mainThreadId;
+}
+
+function memberHasChatAccess(member: TelegramChatMember): boolean {
+  return (
+    member.status === "creator" ||
+    member.status === "administrator" ||
+    member.status === "member" ||
+    (member.status === "restricted" && member.is_member !== false)
+  );
+}
+
+async function userCanAccessMainChat(chatId: number, userId: number): Promise<boolean> {
+  const cacheKey = `${chatId}:${userId}`;
+  const cached = memberAccessCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.allowed;
+  }
+
+  try {
+    const member = (await telegram("getChatMember", {
+      chat_id: chatId,
+      user_id: userId
+    })) as TelegramChatMember;
+    const allowed = memberHasChatAccess(member);
+    memberAccessCache.set(cacheKey, { allowed, expiresAt: Date.now() + MEMBER_ACCESS_CACHE_MS });
+    return allowed;
+  } catch (error) {
+    console.error("Telegram user membership check failed", error);
+    memberAccessCache.set(cacheKey, { allowed: false, expiresAt: Date.now() + 30_000 });
+    return false;
+  }
+}
+
+async function ensureMiniappAccess(user: TelegramUser, context: LaunchContext): Promise<void> {
+  if (!(await isMainChat(context.chat_id, context.thread_id))) {
+    throw new Error("Откройте приложение через кнопку в рабочем чате.");
+  }
+
+  if (!(await userCanAccessMainChat(context.chat_id, user.id))) {
+    throw new Error("Доступ только для участников рабочей группы iFLY.");
+  }
 }
 
 async function migrateChatId(oldChatId: number, newChatId: number): Promise<void> {
@@ -1451,7 +1522,7 @@ function stickyMessage(rows: BotRequest[]): { text: string; entities: TelegramMe
         length: name.length
       });
     }
-    append(` | ${formatHours(row.min_hours, row.max_hours)}`);
+    append(` | ${formatHours(row.min_hours, row.max_hours)}${requestLifetimeSuffix(row)}`);
   };
 
   appendActiveEmoji();
@@ -1745,6 +1816,10 @@ async function handleBotChatMemberUpdate(memberUpdate: TelegramChatMemberUpdated
   const newStatus = newMember?.status;
 
   if (!memberUpdate.chat?.id || memberUpdate.chat.type === "private") {
+    return;
+  }
+
+  if (await isConfiguredMainChat(memberUpdate.chat.id)) {
     return;
   }
 
@@ -2098,6 +2173,11 @@ async function handleCallbackQuery(callback: TelegramCallbackQuery) {
     return;
   }
 
+  if (await shouldIgnoreConfiguredMainChatThread(message.chat.id, message.message_thread_id ?? null)) {
+    await answerCallbackQuery(callback.id);
+    return;
+  }
+
   const splitTokenFromButton = data.split(":")[1]?.trim().toUpperCase() ?? "";
   const pendingSplitToken = pendingSplitTokenFromState(await getChatState(message.chat.id, message.message_thread_id ?? null));
   const splitToken = splitTokenFromButton || pendingSplitToken;
@@ -2109,6 +2189,21 @@ async function handleCallbackQuery(callback: TelegramCallbackQuery) {
 
   await answerCallbackQuery(callback.id, "Высылаю приглашения");
   await completeDiscussionSetup(message.chat, message.message_thread_id ?? null, splitToken, undefined, { invitedBy: callback.from });
+}
+
+function isDeleteMessageUpdate(update: any): boolean {
+  return Boolean(
+    update.deleted_business_messages ||
+      update.deleted_message ||
+      update.deleted_messages ||
+      update.message_deleted ||
+      update.message_deleted_id ||
+      update.message_deleted_ids
+  );
+}
+
+function isDeleteServiceMessage(message: TelegramMessage): boolean {
+  return Boolean(message.delete_chat_photo || message.message_auto_delete_timer_changed);
 }
 
 export async function refreshSticky(chatId: number, threadId: number | null) {
@@ -2181,6 +2276,10 @@ export async function refreshSticky(chatId: number, threadId: number | null) {
 }
 
 export async function handleTelegramUpdate(update: any) {
+  if (isDeleteMessageUpdate(update)) {
+    return;
+  }
+
   const callbackQuery = update.callback_query as TelegramCallbackQuery | undefined;
   if (callbackQuery?.id) {
     await handleCallbackQuery(callbackQuery);
@@ -2193,8 +2292,16 @@ export async function handleTelegramUpdate(update: any) {
     return;
   }
 
-  const message = (update.message ?? update.edited_message) as TelegramMessage | undefined;
+  if (update.edited_message && !update.message) {
+    return;
+  }
+
+  const message = update.message as TelegramMessage | undefined;
   if (!message?.chat) {
+    return;
+  }
+
+  if (isDeleteServiceMessage(message)) {
     return;
   }
 
@@ -2230,6 +2337,12 @@ export async function handleTelegramUpdate(update: any) {
     }
   }
 
+  const configuredMainChat = message.chat.type === "private" ? false : await isConfiguredMainChat(chatId);
+  const mainChat = configuredMainChat && threadId === config.mainThreadId;
+  if (configuredMainChat && !mainChat) {
+    return;
+  }
+
   if (botWasAdded) {
     await sendBotAddedMessage(message);
     return;
@@ -2239,8 +2352,6 @@ export async function handleTelegramUpdate(update: any) {
     await handleAddCommand(message, text);
     return;
   }
-
-  const mainChat = await isMainChat(chatId);
 
   if (text.startsWith("/fake") && mainChat) {
     await handleFakeCommand(message, text);

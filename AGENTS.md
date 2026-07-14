@@ -1,7 +1,3 @@
-All projects: Caveman skill default, `Ultra`. No filler/pleasantries/hedging. Fragments OK. Preserve technical meaning. Code/commands/errors/commit/PR exact.
-
-Safety/irreversible/complex: normal clear prose, then Caveman resume. Off: `normal mode`/`stop caveman`.
-
 Flutter-Prayer: after any change run debug iPhone simulator build. Debug: bump build only. Release: bump version+build: `0.9.1 -> ... -> 0.9.9 -> 1.0.0 -> 1.0.1`.
 
 ## iFLY Supabase/Vercel

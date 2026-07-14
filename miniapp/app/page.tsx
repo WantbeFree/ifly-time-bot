@@ -219,6 +219,19 @@ function requestLifetimeSuffix(expiresOn?: string | null): string {
   return expiresOn ? ` (Актуально до ${formatShortDateValue(expiresOn)})` : "";
 }
 
+function addDaysToDateValue(date: string, days: number): string {
+  const [year, month, day] = date.split("-").map(Number);
+  if (!year || !month || !day) {
+    return "";
+  }
+
+  const nextDate = new Date(Date.UTC(year, month - 1, day + days));
+  const nextYear = nextDate.getUTCFullYear();
+  const nextMonth = String(nextDate.getUTCMonth() + 1).padStart(2, "0");
+  const nextDay = String(nextDate.getUTCDate()).padStart(2, "0");
+  return `${nextYear}-${nextMonth}-${nextDay}`;
+}
+
 function formatFullDate(date?: string): string {
   if (!date) {
     return "";
@@ -468,6 +481,7 @@ export default function Page() {
   const [minSelectedHours, setMinSelectedHours] = useState(1);
   const [maxSelectedHours, setMaxSelectedHours] = useState(2.5);
   const [needsHelmet, setNeedsHelmet] = useState(false);
+  const [expiresOn, setExpiresOn] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [profileSaving, setProfileSaving] = useState(false);
@@ -496,6 +510,9 @@ export default function Page() {
   );
   const activeMyRequests = myRequests.filter((item) => item.status === "pending");
   const historyMyRequests = myRequests.filter((item) => item.status !== "pending");
+  const tomorrow = useMemo(() => addDaysToDateValue(today, 1), [today]);
+  const weekExpiry = useMemo(() => addDaysToDateValue(today, 7), [today]);
+  const twoWeekExpiry = useMemo(() => addDaysToDateValue(today, 14), [today]);
   const contentStyle = {
     "--pull-offset": `${pullOffset}px`,
     "--rubber-offset": `${rubberOffset}px`
@@ -567,6 +584,7 @@ export default function Page() {
       setMinSelectedHours(1);
       setMaxSelectedHours(2.5);
       setNeedsHelmet(false);
+      setExpiresOn("");
       return;
     }
 
@@ -576,6 +594,7 @@ export default function Page() {
     setMinSelectedHours(nextMinHours);
     setMaxSelectedHours(nextMaxHours);
     setNeedsHelmet(Boolean(nextRequest.needs_helmet));
+    setExpiresOn(nextRequest.expires_on ?? "");
   }, []);
 
   const loadRequest = useCallback(async () => {
@@ -750,7 +769,7 @@ export default function Page() {
         min_hours: effectiveMinSelectedHours,
         max_hours: effectiveMaxSelectedHours,
         needs_helmet: needsHelmet,
-        expires_on: null
+        expires_on: expiresOn || null
       };
       const data = await api("POST", "/request", payload);
       applyApiResponse(data);
@@ -937,6 +956,10 @@ export default function Page() {
       return "История";
     }
     return "Активная";
+  };
+  const selectExpiresOn = (value: string) => {
+    setExpiresOn(value);
+    telegram?.HapticFeedback?.selectionChanged();
   };
 
   useEffect(() => {
@@ -1239,7 +1262,9 @@ export default function Page() {
                     </span>
                     <div>
                       <strong>{requestNotice === "updated" ? "Запрос обновлен" : "Запрос создан"}</strong>
-                      <small>{formatHourRange(request.min_hours, request.max_hours)} · {formatMoneyRange(viewMinCost, viewMaxCost)} · экономия {formatMoneyRange(viewMinSavings, viewMaxSavings)}</small>
+                      <small>
+                        {formatHourRange(request.min_hours, request.max_hours)} · {formatMoneyRange(viewMinCost, viewMaxCost)} · {formatRequestLifetime(request.expires_on)}
+                      </small>
                     </div>
                   </section>
                 ) : null}
@@ -1252,6 +1277,10 @@ export default function Page() {
                   <div>
                     <span>Шлем</span>
                     <strong>{request.needs_helmet ? "Нужен" : "Не нужен"}</strong>
+                  </div>
+                  <div>
+                    <span>Актуальность</span>
+                    <strong>{formatRequestLifetime(request.expires_on)}</strong>
                   </div>
                   <div>
                     <span>Отлетать в течении</span>
@@ -1406,6 +1435,42 @@ export default function Page() {
                   </span>
                   <span className="toggle-ui" />
                 </label>
+
+                <section className="control-section compact">
+                  <div className="section-head compact-head">
+                    <div>
+                      <span>Актуальность</span>
+                      <strong>{expiresOn ? `До ${formatDateValue(expiresOn)}` : "Бессрочно"}</strong>
+                    </div>
+                  </div>
+                  <div className="expiry-presets" role="group" aria-label="Срок жизни заявки">
+                    <button type="button" className={!expiresOn ? "selected" : ""} onClick={() => selectExpiresOn("")}>
+                      Без срока
+                    </button>
+                    <button type="button" className={expiresOn === weekExpiry ? "selected" : ""} disabled={!weekExpiry} onClick={() => selectExpiresOn(weekExpiry)}>
+                      7 дней
+                    </button>
+                    <button type="button" className={expiresOn === twoWeekExpiry ? "selected" : ""} disabled={!twoWeekExpiry} onClick={() => selectExpiresOn(twoWeekExpiry)}>
+                      14 дней
+                    </button>
+                  </div>
+                  <div className="form-field expiry-date-field">
+                    <span>Дата снятия</span>
+                    {expiresOn ? (
+                      <input
+                        className="text-input"
+                        type="date"
+                        value={expiresOn}
+                        min={tomorrow}
+                        onChange={(event) => selectExpiresOn(event.target.value)}
+                      />
+                    ) : (
+                      <button className="text-input expiry-empty" type="button" onClick={() => selectExpiresOn(weekExpiry)} disabled={!weekExpiry}>
+                        --.--.----
+                      </button>
+                    )}
+                  </div>
+                </section>
 
                 <div className="receipt">
                   <div>
