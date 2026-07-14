@@ -411,7 +411,7 @@ function formatParticipantLine(row: BotRequest): string {
   return `${userMentionHtml(row)} — ${htmlEscape(formatHours(row.min_hours, row.max_hours))}, ${htmlEscape(formatRequestCost(row))}, ${htmlEscape(helmetLabel(row))}`;
 }
 
-function calculateCost(hours: number, needsHelmet: boolean): number {
+export function calculateCost(hours: number, needsHelmet: boolean): number {
   return hours * (BASE_HOUR_PRICE + (needsHelmet ? HELMET_HOUR_PRICE : 0));
 }
 
@@ -427,7 +427,7 @@ function totalRequestHours(rows: BotRequest[]): number {
   return rows.reduce((sum, row) => sum + Number(row.max_hours), 0);
 }
 
-function allocatePackageHours(rows: BotRequest[]): BotRequest[] {
+export function allocatePackageHours(rows: BotRequest[]): BotRequest[] {
   const totalMinHours = rows.reduce((sum, row) => sum + Number(row.min_hours), 0);
   const targetHours = Math.max(PACKAGE_HOURS, totalMinHours);
   let remainingHours = Math.max(0, targetHours - totalMinHours);
@@ -448,7 +448,7 @@ function allocatePackageHours(rows: BotRequest[]): BotRequest[] {
   });
 }
 
-function calculatePackageSavings(hours: number): number {
+export function calculatePackageSavings(hours: number): number {
   return Math.max(0, hours * (STANDARD_HOUR_PRICE - BASE_HOUR_PRICE));
 }
 
@@ -461,7 +461,7 @@ function validateHours(value: unknown): number {
   return Math.round(numberValue * 2) / 2;
 }
 
-function validateHourRange(minValue: unknown, maxValue: unknown): { minHours: number; maxHours: number } {
+export function validateHourRange(minValue: unknown, maxValue: unknown): { minHours: number; maxHours: number } {
   const minHours = validateHours(minValue);
   const maxHours = validateHours(maxValue);
   if (minHours > maxHours) {
@@ -800,6 +800,20 @@ async function userCanAccessMainChat(chatId: number, userId: number): Promise<bo
   }
 }
 
+async function isChatAdmin(chatId: number, userId: number | undefined): Promise<boolean> {
+  if (!userId) {
+    return false;
+  }
+
+  try {
+    const member = (await telegram("getChatMember", { chat_id: chatId, user_id: userId })) as TelegramChatMember;
+    return member.status === "creator" || member.status === "administrator";
+  } catch (error) {
+    console.error("Telegram admin check failed", error);
+    return false;
+  }
+}
+
 async function ensureMiniappAccess(user: TelegramUser, context: LaunchContext): Promise<void> {
   if (!(await isMainChat(context.chat_id, context.thread_id))) {
     throw new Error("Откройте приложение через кнопку в рабочем чате.");
@@ -1075,6 +1089,17 @@ async function cancelExpiredRequests(chatId: number, threadId: number | null): P
 }
 
 export async function expirePendingRequests(): Promise<{ cancelled: number; groups: number }> {
+  // Sticky reposts mint a launch token each time; purge expired ones so the
+  // table does not grow forever. Failure here must not block request expiry.
+  const { error: purgeError } = await getDb()
+    .from("ifly_launch_contexts")
+    .delete()
+    .lt("expires_at", new Date().toISOString());
+
+  if (purgeError) {
+    console.error("Launch context purge failed", purgeError);
+  }
+
   const { data, error } = await getDb()
     .from("ifly_requests")
     .select("id, chat_id, thread_id")
@@ -1427,6 +1452,37 @@ async function finalizePackageIfReady(chatId: number, threadId: number | null): 
   const allocatedRows = allocatePackageHours(rows);
   const completedAt = new Date().toISOString();
   const splitToken = randomBytes(5).toString("hex").toUpperCase();
+
+  // Atomically claim the whole package: a concurrent finalizer matches zero
+  // rows here and backs off, so participants get exactly one split token.
+  const { data: claimedRows, error: claimError } = await getDb()
+    .from("ifly_requests")
+    .update({ status: "matched", matched_at: completedAt, split_token: splitToken, updated_at: completedAt })
+    .in(
+      "id",
+      rows.map((row) => row.id)
+    )
+    .eq("status", "pending")
+    .select("id");
+
+  if (claimError) {
+    throw new Error(`Ошибка завершения распила: ${claimError.message}`);
+  }
+
+  const claimedCount = (claimedRows ?? []).length;
+  if (claimedCount === 0) {
+    return null;
+  }
+
+  if (claimedCount < rows.length) {
+    // A request was cancelled mid-claim; release our rows so the next action retries.
+    await getDb()
+      .from("ifly_requests")
+      .update({ status: "pending", matched_at: null, split_token: null, updated_at: new Date().toISOString() })
+      .eq("split_token", splitToken);
+    return null;
+  }
+
   const matchedRows = await Promise.all(
     allocatedRows.map(async (row) => {
       const { data, error } = await getDb()
@@ -1435,12 +1491,10 @@ async function finalizePackageIfReady(chatId: number, threadId: number | null): 
           min_hours: row.min_hours,
           max_hours: row.max_hours,
           total_cost_byn: row.total_cost_byn,
-          status: "matched",
-          matched_at: completedAt,
-          split_token: splitToken,
           updated_at: completedAt
         })
         .eq("id", row.id)
+        .eq("split_token", splitToken)
         .select("*")
         .single();
 
@@ -2258,6 +2312,7 @@ export async function refreshSticky(chatId: number, threadId: number | null) {
       message_thread_id: threadId ?? undefined,
       text: sticky.text,
       entities: sticky.entities,
+      disable_notification: true,
       reply_markup
     });
   } catch {
@@ -2265,6 +2320,7 @@ export async function refreshSticky(chatId: number, threadId: number | null) {
       chat_id: chatId,
       message_thread_id: threadId ?? undefined,
       text: sticky.text,
+      disable_notification: true,
       reply_markup: fallback_reply_markup
     });
   }
@@ -2354,7 +2410,9 @@ export async function handleTelegramUpdate(update: any) {
   }
 
   if (text.startsWith("/fake") && mainChat) {
-    await handleFakeCommand(message, text);
+    if (await isChatAdmin(chatId, message.from?.id)) {
+      await handleFakeCommand(message, text);
+    }
     return;
   }
 

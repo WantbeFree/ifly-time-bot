@@ -10,7 +10,14 @@ export async function POST(request: Request) {
       return Response.json({ ok: false }, { status: 401 });
     }
 
-    await handleTelegramUpdate(await request.json());
+    try {
+      await handleTelegramUpdate(await request.json());
+    } catch (error) {
+      // Telegram retries non-200 responses and processing is not idempotent
+      // (sticky reposts, private sends), so log and acknowledge instead.
+      console.error("Telegram update processing failed", error);
+    }
+
     return Response.json({ ok: true });
   } catch (error) {
     return responseError(error, 500);
