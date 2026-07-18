@@ -1478,11 +1478,7 @@ export default function Page() {
                   </div>
                   <p className="slider-note">Отлетать это время можно в течении {VALIDITY_MONTHS} месяцев</p>
                   {maxRangeFloor > 1 ? (
-                    <p className="min-note">
-                      {hoursMode === "exact"
-                        ? `☝️ Минимум ${formatHour(maxRangeFloor)} для закрытия распила.`
-                        : `☝️ Максимум диапазона минимум ${formatHour(maxRangeFloor)} для закрытия распила.`}
-                    </p>
+                    <p className="min-note">☝️ Для этого распила нельзя меньше {formatHour(maxRangeFloor)}.</p>
                   ) : null}
                 </section>
 
