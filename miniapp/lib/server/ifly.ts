@@ -155,6 +155,8 @@ const memberAccessCache = new Map<string, { allowed: boolean; expiresAt: number 
 const DEFAULT_ALLOWED_GROUP_ID = -1001576700618;
 const DEFAULT_MAIN_THREAD_ID = 3;
 const MEMBER_ACCESS_CACHE_MS = 5 * 60 * 1000;
+const TELEGRAM_TIMEOUT_MS = 8000;
+const TELEGRAM_MAX_RETRY_AFTER_MS = 10000;
 const BASE_HOUR_PRICE = 1050;
 const HELMET_HOUR_PRICE = 50;
 const STANDARD_HOUR_PRICE = 1200;
@@ -1100,6 +1102,17 @@ export async function expirePendingRequests(): Promise<{ cancelled: number; grou
     console.error("Launch context purge failed", purgeError);
   }
 
+  // Processed-update claims only guard against retries of a recent update.
+  const staleUpdateCutoff = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+  const { error: updatePurgeError } = await getDb()
+    .from("ifly_processed_updates")
+    .delete()
+    .lt("processed_at", staleUpdateCutoff);
+
+  if (updatePurgeError) {
+    console.error("Processed-update purge failed", updatePurgeError);
+  }
+
   const { data, error } = await getDb()
     .from("ifly_requests")
     .select("id, chat_id, thread_id")
@@ -1338,7 +1351,7 @@ export async function miniappState(auth: MiniappAuth) {
     pendingRequests(auth.context.chat_id, auth.context.thread_id, { cancelExpired: false }),
     allUserRequests(auth),
     currentIflyProfile(auth.user.id),
-    botCanMessageUser(auth.user)
+    botCanMessageUser(auth.user, false)
   ]);
 
   return {
@@ -1429,6 +1442,20 @@ export async function createOrReplaceRequest(auth: MiniappAuth, body: unknown): 
 
   if (error) {
     throw new Error(`Ошибка сохранения: ${error.message}`);
+  }
+
+  if (!ownRequest) {
+    // The pre-insert cap check runs on a snapshot, so two simultaneous joins can
+    // both pass. Re-read and let the later-created row (by created_at) back out.
+    // Best-effort: if neither reader sees the other's row yet, both remain.
+    const afterInsert = await pendingRequests(auth.context.chat_id, auth.context.thread_id, { cancelExpired: false });
+    const position = [...afterInsert]
+      .sort((left, right) => String(left.created_at).localeCompare(String(right.created_at)))
+      .findIndex((row) => row.id === data.id);
+    if (afterInsert.length > PACKAGE_PEOPLE && position >= PACKAGE_PEOPLE) {
+      await cancelPendingForUser(auth, false);
+      throw new Error("Лимит участников: 4 человека.");
+    }
   }
 
   const completion = await finalizePackageIfReady(auth.context.chat_id, auth.context.thread_id);
@@ -1678,22 +1705,42 @@ type TelegramApiResponse = {
   description?: string;
   parameters?: {
     migrate_to_chat_id?: number;
+    retry_after?: number;
   };
 };
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 async function telegram(method: string, payload: Record<string, unknown>) {
   const config = getConfig();
   const callTelegram = async (body: Record<string, unknown>) => {
+    // A hung request to api.telegram.org would otherwise hold the serverless
+    // function open until maxDuration and starve the webhook response.
     const response = await fetch(`https://api.telegram.org/bot${config.botToken}/${method}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body)
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(TELEGRAM_TIMEOUT_MS)
     });
     const data = (await response.json().catch(() => null)) as TelegramApiResponse | null;
     return { response, data };
   };
 
-  const { response, data } = await callTelegram(payload);
+  // Honor a single 429 back-off (parameters.retry_after) before giving up.
+  const callWithRateLimit = async (body: Record<string, unknown>) => {
+    const attempt = await callTelegram(body);
+    const retryAfter = Number(attempt.data?.parameters?.retry_after);
+    if (attempt.response.status === 429 && Number.isFinite(retryAfter) && retryAfter > 0) {
+      await delay(Math.min(retryAfter * 1000, TELEGRAM_MAX_RETRY_AFTER_MS));
+      return callTelegram(body);
+    }
+
+    return attempt;
+  };
+
+  const { response, data } = await callWithRateLimit(payload);
   if (response.ok && data?.ok) {
     return data.result;
   }
@@ -1703,7 +1750,7 @@ async function telegram(method: string, payload: Record<string, unknown>) {
   if (Number.isFinite(oldChatId) && Number.isFinite(migrateToChatId)) {
     await migrateChatId(oldChatId, migrateToChatId);
     const retryPayload = { ...payload, chat_id: migrateToChatId };
-    const retry = await callTelegram(retryPayload);
+    const retry = await callWithRateLimit(retryPayload);
     if (retry.response.ok && retry.data?.ok) {
       return retry.data.result;
     }
@@ -1722,9 +1769,16 @@ export async function sendMessage(chatId: number, threadId: number | null, text:
   });
 }
 
-async function botCanMessageUser(user: TelegramUser): Promise<boolean> {
+async function botCanMessageUser(user: TelegramUser, probe = true): Promise<boolean> {
   if (user.allows_write_to_pm === true) {
     return true;
+  }
+
+  // The sendChatAction probe flashes a "typing…" bubble to the user, so only
+  // run it on the write path. Read/poll paths pass probe=false to stay silent;
+  // if the flag is stale the user just taps "Разрешить" once and it self-heals.
+  if (!probe) {
+    return false;
   }
 
   try {
@@ -2290,21 +2344,10 @@ export async function refreshSticky(chatId: number, threadId: number | null) {
     ]
   };
   const sticky = stickyMessage(rows);
+  const previousStickyId = state?.sticky_message_id ?? null;
 
-  if (state?.sticky_message_id) {
-    try {
-      await telegram("deleteMessage", {
-        chat_id: chatId,
-        message_id: state.sticky_message_id
-      });
-    } catch {
-      await getDb()
-        .from("ifly_chats")
-        .update({ sticky_message_id: null, updated_at: new Date().toISOString() })
-        .eq("chat_id", chatId);
-    }
-  }
-
+  // Send the new sticky BEFORE removing the old one: if the send fails the
+  // chat keeps its existing button instead of being left with no miniapp entry.
   let result;
   try {
     result = await telegram("sendMessage", {
@@ -2325,14 +2368,51 @@ export async function refreshSticky(chatId: number, threadId: number | null) {
     });
   }
 
+  const resolvedChatId = Number(result?.chat?.id) || chatId;
   await getDb()
     .from("ifly_chats")
     .update({ sticky_message_id: result.message_id, updated_at: new Date().toISOString() })
-    .eq("chat_id", Number(result?.chat?.id) || chatId);
+    .eq("chat_id", resolvedChatId);
+
+  if (previousStickyId && previousStickyId !== result.message_id) {
+    try {
+      await telegram("deleteMessage", { chat_id: resolvedChatId, message_id: previousStickyId });
+    } catch (error) {
+      console.error("Telegram old sticky cleanup failed", error);
+    }
+  }
+}
+
+async function claimTelegramUpdate(updateId: unknown): Promise<boolean> {
+  const id = Number(updateId);
+  if (!Number.isFinite(id)) {
+    return true;
+  }
+
+  const { error } = await getDb().from("ifly_processed_updates").insert({ update_id: id });
+  if (!error) {
+    return true;
+  }
+
+  // 23505 = unique_violation: this update_id was already claimed, so a prior
+  // delivery handled it. Any other error: fail open and process rather than
+  // silently drop the update.
+  if ((error as { code?: string }).code === "23505") {
+    return false;
+  }
+
+  console.error("Telegram update claim failed", error);
+  return true;
 }
 
 export async function handleTelegramUpdate(update: any) {
   if (isDeleteMessageUpdate(update)) {
+    return;
+  }
+
+  // Telegram re-delivers any update it did not get a 200 for; claim-at-start
+  // makes reprocessing at-most-once so retries can't duplicate stickers/invites.
+  if (!(await claimTelegramUpdate(update.update_id))) {
     return;
   }
 

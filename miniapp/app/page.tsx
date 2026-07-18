@@ -31,6 +31,7 @@ type TelegramWebApp = {
   offEvent?: (event: "themeChanged", handler: () => void) => void;
   onEvent?: (event: "themeChanged", handler: () => void) => void;
   ready: () => void;
+  showConfirm?: (message: string, callback?: (confirmed: boolean) => void) => void;
   openTelegramLink?: (url: string) => void;
   setBackgroundColor?: (color: string) => void;
   setHeaderColor?: (color: string) => void;
@@ -451,6 +452,8 @@ function ProfileSkeleton() {
 export default function Page() {
   const contentRef = useRef<HTMLDivElement | null>(null);
   const requestRef = useRef<BotRequest | null>(null);
+  const savingRef = useRef(false);
+  const modeRef = useRef<"view" | "edit">("edit");
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastInactiveAtRef = useRef<number | null>(null);
   const touchStartRef = useRef<{
@@ -538,14 +541,24 @@ export default function Page() {
         url.searchParams.set("start_param", startParam);
       }
 
-      const response = await fetch(url.toString(), {
-        method,
-        headers: {
-          Authorization: `tma ${initData}`,
-          "Content-Type": "application/json"
-        },
-        body: body ? JSON.stringify(body) : undefined
-      });
+      let response: Response;
+      try {
+        response = await fetch(url.toString(), {
+          method,
+          headers: {
+            Authorization: `tma ${initData}`,
+            "Content-Type": "application/json"
+          },
+          body: body ? JSON.stringify(body) : undefined,
+          signal: AbortSignal.timeout(15000)
+        });
+      } catch (err) {
+        // A stalled request in the Telegram in-app webview would otherwise hang forever.
+        if (err instanceof DOMException && err.name === "TimeoutError") {
+          throw new Error("Превышено время ожидания. Проверьте соединение.");
+        }
+        throw new Error("Нет соединения. Попробуйте еще раз.");
+      }
       const data = (await response.json().catch(() => null)) as (ApiResponse & { detail?: string }) | null;
 
       if (!response.ok) {
@@ -557,7 +570,8 @@ export default function Page() {
     [initData, startParam]
   );
 
-  const applyApiResponse = useCallback((data: ApiResponse) => {
+  const applyApiResponse = useCallback((data: ApiResponse, options: { syncForms?: boolean } = {}) => {
+    const syncForms = options.syncForms ?? true;
     const previousRequest = requestRef.current;
     setRequest(data.request);
     requestRef.current = data.request;
@@ -567,8 +581,12 @@ export default function Page() {
     setProfile(data.profile ?? EMPTY_PROFILE);
     const nextIflyProfile = data.ifly_profile ?? EMPTY_IFLY_PROFILE;
     setIflyProfile(nextIflyProfile);
-    setIflyProfileForm(nextIflyProfile);
-    setIflyProfileEditing(!hasIflyProfileData(nextIflyProfile));
+    // Only touch the editable profile form on explicit loads/saves; a background
+    // refresh must not wipe half-typed input or lock an open editor.
+    if (syncForms) {
+      setIflyProfileForm(nextIflyProfile);
+      setIflyProfileEditing(!hasIflyProfileData(nextIflyProfile));
+    }
     if (typeof data.bot_private_ready === "boolean") {
       setBotPrivateReady(data.bot_private_ready);
     }
@@ -628,14 +646,18 @@ export default function Page() {
 
     try {
       const data = await api("GET", "/request");
-      applyApiResponse(data);
-      applyRequestToForm(data.request);
+      applyApiResponse(data, { syncForms: false });
+      // Never reset the create form from under an active edit.
+      if (modeRef.current !== "edit") {
+        applyRequestToForm(data.request);
+      }
       if (!options.silent) {
         telegram?.HapticFeedback?.notificationOccurred("success");
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Ошибка обновления.");
+      // Background polling failures stay quiet; only user-triggered refreshes surface.
       if (!options.silent) {
+        setError(err instanceof Error ? err.message : "Ошибка обновления.");
         telegram?.HapticFeedback?.notificationOccurred("error");
       }
     } finally {
@@ -693,6 +715,10 @@ export default function Page() {
     media.addEventListener("change", handler);
     return () => media.removeEventListener("change", handler);
   }, [telegram]);
+
+  useEffect(() => {
+    modeRef.current = mode;
+  }, [mode]);
 
   useEffect(() => {
     void loadRequest();
@@ -759,8 +785,24 @@ export default function Page() {
     return () => telegram.BackButton?.offClick(handler);
   }, [mode, request, telegram]);
 
+  const confirmAction = (message: string): Promise<boolean> =>
+    new Promise((resolve) => {
+      if (telegram?.showConfirm) {
+        telegram.showConfirm(message, (confirmed) => resolve(Boolean(confirmed)));
+        return;
+      }
+
+      resolve(typeof window === "undefined" ? true : window.confirm(message));
+    });
+
   const saveRequest = async () => {
+    // savingRef blocks a synchronous double-tap before disabled={saving} re-renders.
+    if (savingRef.current) {
+      return;
+    }
+
     const wasExistingRequest = Boolean(request);
+    savingRef.current = true;
     setSaving(true);
     setError("");
 
@@ -782,10 +824,21 @@ export default function Page() {
       telegram?.HapticFeedback?.notificationOccurred("error");
     } finally {
       setSaving(false);
+      savingRef.current = false;
     }
   };
 
   const cancelRequest = async () => {
+    if (savingRef.current) {
+      return;
+    }
+
+    const confirmed = await confirmAction("Выйти из распила? Заявка будет отменена.");
+    if (!confirmed || savingRef.current) {
+      return;
+    }
+
+    savingRef.current = true;
     setSaving(true);
     setError("");
 
@@ -807,6 +860,7 @@ export default function Page() {
       telegram?.HapticFeedback?.notificationOccurred("error");
     } finally {
       setSaving(false);
+      savingRef.current = false;
     }
   };
 
@@ -979,8 +1033,19 @@ export default function Page() {
   }, [activeRequest, hoursMode, maxRangeFloor, maxSelectedHours, minSelectedHours]);
 
   const copyUser = async (row: BotRequest) => {
-    await navigator.clipboard?.writeText(displayUser(row));
-    telegram?.HapticFeedback?.notificationOccurred("success");
+    const value = displayUser(row);
+    try {
+      if (!navigator.clipboard) {
+        throw new Error("clipboard unavailable");
+      }
+      await navigator.clipboard.writeText(value);
+      telegram?.HapticFeedback?.notificationOccurred("success");
+      showToast("Скопировано");
+    } catch {
+      // Older webviews / insecure contexts have no clipboard: show the handle to copy manually.
+      telegram?.HapticFeedback?.notificationOccurred("warning");
+      showToast(value);
+    }
   };
 
   const openProfile = (row: BotRequest) => {
@@ -1083,7 +1148,7 @@ export default function Page() {
 
   return (
     <main className="shell">
-      <section className="app-surface" aria-live="polite">
+      <section className="app-surface">
         {error && !authReady ? (
           <div className="state error-state">{error}</div>
         ) : (
@@ -1173,6 +1238,7 @@ export default function Page() {
                     <p className="empty-note">Истории пока нет.</p>
                   )}
                 </section>
+                {error ? <p className="inline-error">{error}</p> : null}
               </>
             ) : tab === "profile" ? (
               <>
@@ -1365,10 +1431,10 @@ export default function Page() {
                       <strong>{formatHourRange(effectiveMinSelectedHours, effectiveMaxSelectedHours)}</strong>
                     </div>
                     <div className="segmented time-mode-tabs" role="group" aria-label="Режим выбора времени">
-                      <button type="button" className={hoursMode === "exact" ? "selected" : ""} onClick={() => selectHoursMode("exact")}>
+                      <button type="button" aria-pressed={hoursMode === "exact"} className={hoursMode === "exact" ? "selected" : ""} onClick={() => selectHoursMode("exact")}>
                         Точное
                       </button>
-                      <button type="button" className={hoursMode === "range" ? "selected" : ""} onClick={() => selectHoursMode("range")}>
+                      <button type="button" aria-pressed={hoursMode === "range"} className={hoursMode === "range" ? "selected" : ""} onClick={() => selectHoursMode("range")}>
                         Диапазон
                       </button>
                     </div>
@@ -1444,13 +1510,13 @@ export default function Page() {
                     </div>
                   </div>
                   <div className="expiry-presets" role="group" aria-label="Срок жизни заявки">
-                    <button type="button" className={!expiresOn ? "selected" : ""} onClick={() => selectExpiresOn("")}>
+                    <button type="button" aria-pressed={!expiresOn} className={!expiresOn ? "selected" : ""} onClick={() => selectExpiresOn("")}>
                       Без срока
                     </button>
-                    <button type="button" className={expiresOn === weekExpiry ? "selected" : ""} disabled={!weekExpiry} onClick={() => selectExpiresOn(weekExpiry)}>
+                    <button type="button" aria-pressed={expiresOn === weekExpiry} className={expiresOn === weekExpiry ? "selected" : ""} disabled={!weekExpiry} onClick={() => selectExpiresOn(weekExpiry)}>
                       7 дней
                     </button>
-                    <button type="button" className={expiresOn === twoWeekExpiry ? "selected" : ""} disabled={!twoWeekExpiry} onClick={() => selectExpiresOn(twoWeekExpiry)}>
+                    <button type="button" aria-pressed={expiresOn === twoWeekExpiry} className={expiresOn === twoWeekExpiry ? "selected" : ""} disabled={!twoWeekExpiry} onClick={() => selectExpiresOn(twoWeekExpiry)}>
                       14 дней
                     </button>
                   </div>
