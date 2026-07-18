@@ -901,7 +901,9 @@ export default function Page() {
   };
 
   const updateHourRange = (value: number[]) => {
-    const nextMin = clampHour(value[0] ?? minSelectedHours);
+    // When one seat is left, the whole range floors at maxRangeFloor so neither
+    // thumb can go below it (maxRangeFloor is 1 otherwise, so this is a no-op).
+    const nextMin = Math.max(maxRangeFloor, clampHour(value[0] ?? minSelectedHours));
     const nextMax = Math.max(maxRangeFloor, nextMin, clampHour(value[1] ?? maxSelectedHours));
     setMinSelectedHours(Math.min(nextMin, nextMax));
     setMaxSelectedHours(nextMax);
@@ -924,7 +926,8 @@ export default function Page() {
     if (nextMode === "exact") {
       setMinSelectedHours(maxSelectedHours);
     } else if (minSelectedHours >= maxSelectedHours) {
-      setMinSelectedHours(Math.max(minRangeFloor, clampHour(maxSelectedHours - 1.5)));
+      const minFloor = activeRequest ? minRangeFloor : maxRangeFloor;
+      setMinSelectedHours(Math.max(minFloor, clampHour(maxSelectedHours - 1.5)));
     }
     telegram?.HapticFeedback?.selectionChanged();
   };
@@ -1027,10 +1030,13 @@ export default function Page() {
       }
       return;
     }
-    if (minSelectedHours > nextMaxHours) {
-      setMinSelectedHours(nextMaxHours);
+    // Pin the left thumb to the floor on open (last seat) and keep min <= max.
+    const minFloor = activeRequest ? minRangeFloor : maxRangeFloor;
+    const nextMinHours = Math.min(Math.max(minSelectedHours, minFloor), nextMaxHours);
+    if (nextMinHours !== minSelectedHours) {
+      setMinSelectedHours(nextMinHours);
     }
-  }, [activeRequest, hoursMode, maxRangeFloor, maxSelectedHours, minSelectedHours]);
+  }, [activeRequest, hoursMode, maxRangeFloor, minRangeFloor, maxSelectedHours, minSelectedHours]);
 
   const copyUser = async (row: BotRequest) => {
     const value = displayUser(row);
