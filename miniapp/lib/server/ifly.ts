@@ -28,6 +28,7 @@ type TelegramMessage = {
   write_access_allowed?: Record<string, unknown>;
   delete_chat_photo?: boolean;
   message_auto_delete_timer_changed?: Record<string, unknown>;
+  pinned_message?: Record<string, unknown>;
   new_chat_members?: TelegramUser[];
   migrate_to_chat_id?: number;
   migrate_from_chat_id?: number;
@@ -61,6 +62,9 @@ type ChatState = {
 type ChatMetaState = {
   pending_split_token?: string;
   main_chat?: boolean;
+  sticky_pinned?: boolean;
+  sticky_pinned_at?: string;
+  sticky_repost_at?: string;
   migrated_to_chat_id?: number;
   admin_prompt_message_ids?: number[];
   admin_ready_notice_at?: string;
@@ -151,10 +155,17 @@ type AppConfig = {
 
 let cachedConfig: AppConfig | null = null;
 let cachedDb: SupabaseClient | null = null;
-const memberAccessCache = new Map<string, { allowed: boolean; expiresAt: number }>();
+const memberAccessCache = new Map<
+  string,
+  { allowed: boolean; expiresAt: number; confirmedAllowedAt?: number; transient?: boolean }
+>();
 const DEFAULT_ALLOWED_GROUP_ID = -1001576700618;
 const DEFAULT_MAIN_THREAD_ID = 3;
 const MEMBER_ACCESS_CACHE_MS = 5 * 60 * 1000;
+const MEMBER_ACCESS_GRACE_MS = 24 * 60 * 60 * 1000;
+const MEMBER_ACCESS_BACKOFF_MS = 30 * 1000;
+const STICKY_PIN_TTL_MS = 6 * 60 * 60 * 1000;
+const STICKY_REPOST_CLAIM_MS = 30 * 1000;
 const TELEGRAM_TIMEOUT_MS = 8000;
 const TELEGRAM_MAX_RETRY_AFTER_MS = 10000;
 const BASE_HOUR_PRICE = 1050;
@@ -689,6 +700,15 @@ function compactChatMeta(meta: ChatMetaState): ChatMetaState {
   if (meta.main_chat) {
     compactMeta.main_chat = true;
   }
+  if (meta.sticky_pinned) {
+    compactMeta.sticky_pinned = true;
+  }
+  if (meta.sticky_pinned_at) {
+    compactMeta.sticky_pinned_at = meta.sticky_pinned_at;
+  }
+  if (meta.sticky_repost_at) {
+    compactMeta.sticky_repost_at = meta.sticky_repost_at;
+  }
   if (Number.isFinite(Number(meta.migrated_to_chat_id))) {
     compactMeta.migrated_to_chat_id = Number(meta.migrated_to_chat_id);
   }
@@ -771,7 +791,7 @@ async function shouldIgnoreConfiguredMainChatThread(chatId: number, threadId: nu
   return (await isConfiguredMainChat(chatId)) && threadId !== getConfig().mainThreadId;
 }
 
-function memberHasChatAccess(member: TelegramChatMember): boolean {
+export function memberHasChatAccess(member: TelegramChatMember): boolean {
   return (
     member.status === "creator" ||
     member.status === "administrator" ||
@@ -780,10 +800,18 @@ function memberHasChatAccess(member: TelegramChatMember): boolean {
   );
 }
 
+function membershipUnavailableError(): Error {
+  return new Error("Не удалось проверить доступ. Попробуйте еще раз через минуту.");
+}
+
 async function userCanAccessMainChat(chatId: number, userId: number): Promise<boolean> {
   const cacheKey = `${chatId}:${userId}`;
   const cached = memberAccessCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
+    if (cached.transient) {
+      throw membershipUnavailableError();
+    }
+
     return cached.allowed;
   }
 
@@ -793,12 +821,39 @@ async function userCanAccessMainChat(chatId: number, userId: number): Promise<bo
       user_id: userId
     })) as TelegramChatMember;
     const allowed = memberHasChatAccess(member);
-    memberAccessCache.set(cacheKey, { allowed, expiresAt: Date.now() + MEMBER_ACCESS_CACHE_MS });
+    // A confirmed denial must also revoke the grace window, otherwise a user
+    // who was just removed could slip back in through the next failed check.
+    memberAccessCache.set(cacheKey, {
+      allowed,
+      expiresAt: Date.now() + MEMBER_ACCESS_CACHE_MS,
+      confirmedAllowedAt: allowed ? Date.now() : undefined
+    });
     return allowed;
   } catch (error) {
     console.error("Telegram user membership check failed", error);
-    memberAccessCache.set(cacheKey, { allowed: false, expiresAt: Date.now() + 30_000 });
-    return false;
+
+    if (!isTransientTelegramError(error)) {
+      // Telegram answered definitively (chat not found, invalid user): deny.
+      memberAccessCache.set(cacheKey, { allowed: false, expiresAt: Date.now() + MEMBER_ACCESS_CACHE_MS });
+      return false;
+    }
+
+    // A failed CALL is not a "not a member" verdict: trust a recent confirmed
+    // pass. Either way cache the outcome so a flood-controlled bot doesn't pay
+    // the full Telegram timeout on every poll.
+    const confirmedAllowedAt = cached?.confirmedAllowedAt;
+    if (confirmedAllowedAt && Date.now() - confirmedAllowedAt < MEMBER_ACCESS_GRACE_MS) {
+      memberAccessCache.set(cacheKey, { allowed: true, expiresAt: Date.now() + MEMBER_ACCESS_CACHE_MS, confirmedAllowedAt });
+      return true;
+    }
+
+    memberAccessCache.set(cacheKey, {
+      allowed: false,
+      expiresAt: Date.now() + MEMBER_ACCESS_BACKOFF_MS,
+      confirmedAllowedAt,
+      transient: true
+    });
+    throw membershipUnavailableError();
   }
 }
 
@@ -1713,6 +1768,27 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+export class TelegramApiError extends Error {
+  status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "TelegramApiError";
+    this.status = status;
+  }
+}
+
+// A definitive Telegram verdict (400/403: chat not found, user invalid, bot
+// removed) must not be retried forever as if it were a blip. Timeouts, aborts,
+// network failures and 429/5xx are the genuinely transient ones.
+export function isTransientTelegramError(error: unknown): boolean {
+  if (error instanceof TelegramApiError) {
+    return error.status === 429 || error.status >= 500;
+  }
+
+  return true;
+}
+
 async function telegram(method: string, payload: Record<string, unknown>) {
   const config = getConfig();
   const callTelegram = async (body: Record<string, unknown>) => {
@@ -1755,10 +1831,10 @@ async function telegram(method: string, payload: Record<string, unknown>) {
       return retry.data.result;
     }
 
-    throw new Error(retry.data?.description ?? `Telegram ${method} failed`);
+    throw new TelegramApiError(retry.data?.description ?? `Telegram ${method} failed`, retry.response.status);
   }
 
-  throw new Error(data?.description ?? `Telegram ${method} failed`);
+  throw new TelegramApiError(data?.description ?? `Telegram ${method} failed`, response.status);
 }
 
 export async function sendMessage(chatId: number, threadId: number | null, text: string) {
@@ -2311,7 +2387,9 @@ function isDeleteMessageUpdate(update: any): boolean {
 }
 
 function isDeleteServiceMessage(message: TelegramMessage): boolean {
-  return Boolean(message.delete_chat_photo || message.message_auto_delete_timer_changed);
+  // pinned_message is the service message our own pinChatMessage produces;
+  // handling it would trigger a pointless extra sticky edit.
+  return Boolean(message.delete_chat_photo || message.message_auto_delete_timer_changed || message.pinned_message);
 }
 
 export async function refreshSticky(chatId: number, threadId: number | null) {
@@ -2345,6 +2423,38 @@ export async function refreshSticky(chatId: number, threadId: number | null) {
   };
   const sticky = stickyMessage(rows);
   const previousStickyId = state?.sticky_message_id ?? null;
+  const meta = chatMetaFromState(state);
+
+  // Once the sticky is pinned it stays visible without moving, so update it in
+  // place. That removes the delete+resend cycle that hit flood control and
+  // buried the button whenever a repost was throttled or lost. The pin is only
+  // trusted for STICKY_PIN_TTL_MS: a manual unpin leaves no trace in the API,
+  // so re-posting periodically is the only way to recover the pinned slot.
+  const pinIsFresh = meta.sticky_pinned && isFreshIso(meta.sticky_pinned_at, STICKY_PIN_TTL_MS);
+  if (previousStickyId && pinIsFresh) {
+    try {
+      await editStickyMessage(chatId, previousStickyId, sticky, reply_markup, fallback_reply_markup);
+      return;
+    } catch (error) {
+      if (isMessageUnchangedError(error)) {
+        return;
+      }
+
+      // Pinned message is gone or no longer editable: fall through and repost.
+      console.error("Telegram sticky edit failed, reposting", error);
+    }
+  }
+
+  // Claim the repost so two concurrent webhooks can't both send-and-pin and
+  // leave an orphaned pinned message that nothing ever edits again.
+  if (isFreshIso(meta.sticky_repost_at, STICKY_REPOST_CLAIM_MS)) {
+    return;
+  }
+
+  const claimedMeta: ChatMetaState = { ...meta, sticky_repost_at: new Date().toISOString() };
+  if (!(await saveChatMetaIfCurrent(chatId, state?.sticky_text ?? null, claimedMeta).catch(() => false))) {
+    return;
+  }
 
   // Send the new sticky BEFORE removing the old one: if the send fails the
   // chat keeps its existing button instead of being left with no miniapp entry.
@@ -2374,12 +2484,77 @@ export async function refreshSticky(chatId: number, threadId: number | null) {
     .update({ sticky_message_id: result.message_id, updated_at: new Date().toISOString() })
     .eq("chat_id", resolvedChatId);
 
+  // Pinning needs the can_pin_messages right. If it fails we keep the previous
+  // repost-on-every-message behaviour so the button stays reachable.
+  let pinned = false;
+  try {
+    await telegram("pinChatMessage", {
+      chat_id: resolvedChatId,
+      message_id: result.message_id,
+      disable_notification: true
+    });
+    pinned = true;
+  } catch (error) {
+    console.error("Telegram sticky pin failed", error);
+  }
+
+  const nextMeta: ChatMetaState = { ...claimedMeta, sticky_pinned: pinned };
+  nextMeta.sticky_pinned_at = pinned ? new Date().toISOString() : undefined;
+  delete nextMeta.sticky_repost_at;
+  await saveChatMeta(resolvedChatId, nextMeta).catch((error) => console.error("Sticky pin state save failed", error));
+
   if (previousStickyId && previousStickyId !== result.message_id) {
     try {
       await telegram("deleteMessage", { chat_id: resolvedChatId, message_id: previousStickyId });
     } catch (error) {
       console.error("Telegram old sticky cleanup failed", error);
     }
+  }
+}
+
+export function isMessageUnchangedError(error: unknown): boolean {
+  return error instanceof Error && error.message.toLowerCase().includes("message is not modified");
+}
+
+export function isCustomEmojiRejectedError(error: unknown): boolean {
+  if (!(error instanceof Error)) {
+    return false;
+  }
+
+  // "entit" covers both Telegram spellings: "can't parse entities" and "entity".
+  const description = error.message.toLowerCase();
+  return description.includes("custom_emoji") || description.includes("custom emoji") || description.includes("entit");
+}
+
+async function editStickyMessage(
+  chatId: number,
+  messageId: number,
+  sticky: { text: string; entities: TelegramMessageEntity[] },
+  replyMarkup: Record<string, unknown>,
+  fallbackReplyMarkup: Record<string, unknown>
+) {
+  try {
+    return await telegram("editMessageText", {
+      chat_id: chatId,
+      message_id: messageId,
+      text: sticky.text,
+      entities: sticky.entities,
+      reply_markup: replyMarkup
+    });
+  } catch (error) {
+    // Only retry what the plain-text fallback can actually fix (custom emoji
+    // rejected by the client). A missing message or lost rights must surface
+    // so the caller reposts instead of burning a second doomed API call.
+    if (!isCustomEmojiRejectedError(error)) {
+      throw error;
+    }
+
+    return telegram("editMessageText", {
+      chat_id: chatId,
+      message_id: messageId,
+      text: sticky.text,
+      reply_markup: fallbackReplyMarkup
+    });
   }
 }
 
